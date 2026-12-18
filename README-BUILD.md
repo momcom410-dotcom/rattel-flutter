@@ -37,3 +37,5 @@ lib/arm64-v8a/ and lib/armeabi-v7a/ exist (fails the job otherwise),
 and uploads the APK as the "rattel-apk" artifact.
 Note: if the repo is public, GitHub Actions is free; if private, it
 consumes minutes from the account's monthly allowance.
+
+<!-- ci trigger -->

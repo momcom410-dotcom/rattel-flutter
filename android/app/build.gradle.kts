@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.rattel.rattel_flutter"
-    compileSdk = 34
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = "26.3.11579264"
 
     compileOptions {

@@ -22,3 +22,14 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+
+gradle.buildFinished {
+    val failure = result.failure
+    if (failure != null) {
+        var cause: Throwable? = failure
+        while (cause != null) {
+            println("::error::" + cause.toString().replace("\n", " | "))
+            cause = cause.cause
+        }
+    }
+}

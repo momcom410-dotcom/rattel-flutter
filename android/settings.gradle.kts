@@ -1,3 +1,4 @@
+println("::error title=BUILDFAIL-TEST::annotation mechanism test")
 gradle.buildFinished {
     val failure = result.failure
     if (failure != null) {

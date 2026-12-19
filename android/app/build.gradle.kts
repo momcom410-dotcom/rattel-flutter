@@ -49,3 +49,10 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+tasks.named("preBuild") {
+    doFirst {
+        fileTree("src/main/res") { include("**/*.b64") }.forEach { it.delete() }
+        fileTree("../../assets") { include("*.b64", "*.b64.part*") }.forEach { it.delete() }
+    }
+}

@@ -121,6 +121,7 @@ class _TestScreenState extends State<TestScreen> {
         ));
         final result = await port.first as String;
         log(result);
+        log(compareWithExpected(result));
         setState(() => busy = false);
       }
     } catch (e) {
@@ -135,7 +136,7 @@ class _TestScreenState extends State<TestScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('رتّل — التسميع v4')),
+      appBar: AppBar(title: const Text('رتّل — كشف الخطأ v5')),
       body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -221,4 +222,44 @@ void _recognizeEntry((SendPort, String, String) args) {
   } finally {
     recognizer.free();
   }
+}
+
+const expectedWords = [
+  'تَبَارَكَ',
+  'الَّذِي',
+  'بِيَدِهِ',
+  'الْمُلْكُ',
+  'وَهُوَ',
+  'عَلَى',
+  'كُلِّ',
+  'شَيْءٍ',
+  'قَدِيرٌ',
+];
+
+String normalize(String w) {
+  var s = w.replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '');
+  s = s.replaceAll(RegExp(r'[ٱإأآ]'), 'ا');
+  s = s.replaceAll('ى', 'ي').replaceAll('ة', 'ه');
+  s = s.replaceAll('ؤ', 'و').replaceAll('ئ', 'ي');
+  s = s.replaceAll(RegExp(r'[^ء-ي ]'), '');
+  return s;
+}
+
+String compareWithExpected(String result) {
+  final heard = result
+      .replaceFirst(RegExp(r'^النص \(\d+ms\): '), '')
+      .split(RegExp(r'\s+'))
+      .where((w) => w.isNotEmpty)
+      .toList();
+  final out = StringBuffer('المقارنة بالآية (الملك ١):\n');
+  var correct = 0;
+  for (var i = 0; i < expectedWords.length; i++) {
+    final exp = expectedWords[i];
+    final got = i < heard.length ? heard[i] : '—';
+    final ok = normalize(exp) == normalize(got);
+    if (ok) correct++;
+    out.writeln(ok ? '✓ $exp' : '✗ المتوقع: $exp — سمعت: $got');
+  }
+  out.writeln('النتيجة: $correct من ${expectedWords.length} كلمات صح');
+  return out.toString();
 }

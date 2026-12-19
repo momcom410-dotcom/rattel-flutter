@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -20,11 +21,13 @@ class MainActivity : FlutterActivity() {
     @Volatile private var recording = false
     private var recordThread: Thread? = null
     private var outFile: File? = null
+    private var player: MediaPlayer? = null
+    private var channel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rattel/mic")
-            .setMethodCallHandler { call, result ->
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rattel/mic")
+        channel!!.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "start" -> {
                         val path = call.argument<String>("path")!!
@@ -40,6 +43,33 @@ class MainActivity : FlutterActivity() {
                     "stop" -> {
                         stopRecording()
                         result.success(outFile?.absolutePath)
+                    }
+                    "playAudio" -> {
+                        val url = call.argument<String>("url")!!
+                        try {
+                            player?.release()
+                            player = MediaPlayer().apply {
+                                setDataSource(url)
+                                setOnPreparedListener { it.start() }
+                                setOnCompletionListener {
+                                    channel?.invokeMethod("audioCompleted", null)
+                                }
+                                setOnErrorListener { _, what, extra ->
+                                    channel?.invokeMethod("audioCompleted", null)
+                                    true
+                                }
+                                prepareAsync()
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("audio_error", e.message, null)
+                        }
+                    }
+                    "pauseAudio" -> { player?.pause(); result.success(true) }
+                    "resumeAudio" -> { player?.start(); result.success(true) }
+                    "stopAudio" -> {
+                        player?.stop(); player?.release(); player = null
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }

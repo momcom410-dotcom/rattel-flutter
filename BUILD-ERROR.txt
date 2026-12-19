@@ -1,0 +1,29 @@
+e: file:///home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts:3:19: Unresolved reference 'result'.
+e: file:///home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts:6:31: Initializer type mismatch: expected 'Throwable?', actual 'Any'.
+
+FAILURE: Build failed with an exception.
+
+* Where:
+Settings file '/home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts' line: 2
+
+* What went wrong:
+Script compilation errors:
+
+  Line 2: gradle.buildFinished {
+                 ^ 'fun buildFinished(action: Action<in BuildResult>): Unit' is deprecated. Deprecated in Java.
+
+  Line 3:     val failure = result.failure
+                            ^ Unresolved reference 'result'.
+
+  Line 6:         var cause: Throwable? = failure
+                                        ^ Initializer type mismatch: expected 'Throwable?', actual 'Any'.
+
+3 errors
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1m 17s

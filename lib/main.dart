@@ -95,7 +95,7 @@ class _TestScreenState extends State<TestScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('رتّل — اختبار المحرك')),
+      appBar: AppBar(title: const Text('رتّل — اختبار المحرك v2')),
       body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(

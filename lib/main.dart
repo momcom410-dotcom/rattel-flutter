@@ -77,38 +77,9 @@ class _TestScreenState extends State<TestScreen> {
       await wavFile.writeAsBytes(wavBytes.buffer.asUint8List());
 
       final dirPath = dir.path;
-      final result = await Isolate.run(() {
-        sherpa.initBindings();
-        final recognizer = sherpa.OfflineRecognizer(
-          sherpa.OfflineRecognizerConfig(
-            model: sherpa.OfflineModelConfig(
-              whisper: sherpa.OfflineWhisperModelConfig(
-                encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
-                decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
-                language: 'ar',
-                task: 'transcribe',
-              ),
-              tokens: '$dirPath/tiny-ar-quran-tokens.txt',
-              modelType: 'whisper',
-              numThreads: 4,
-            ),
-          ),
-        );
-        try {
-          final wave = sherpa.readWave('$dirPath/test.wav');
-          final stream = recognizer.createStream();
-          stream.acceptWaveform(
-              samples: wave.samples, sampleRate: wave.sampleRate);
-          final t0 = DateTime.now();
-          recognizer.decode(stream);
-          final text = recognizer.getResult(stream).text;
-          final ms = DateTime.now().difference(t0).inMilliseconds;
-          stream.free();
-          return (text: text, ms: ms);
-        } finally {
-          recognizer.free();
-        }
-      });
+      final port = ReceivePort();
+      await Isolate.spawn(_recognizeEntry, (port.sendPort, dirPath));
+      final result = await port.first as ({String text, int ms});
       log('٣. إنشاء recognizer: تمام');
       log('٤. النص (${result.ms}ms): ${result.text}');
     } catch (e) {
@@ -171,5 +142,38 @@ class _TestScreenState extends State<TestScreen> {
         ),
       ),
     );
+  }
+}
+
+void _recognizeEntry((SendPort, String) args) {
+  final (sendPort, dirPath) = args;
+  sherpa.initBindings();
+  final recognizer = sherpa.OfflineRecognizer(
+    sherpa.OfflineRecognizerConfig(
+      model: sherpa.OfflineModelConfig(
+        whisper: sherpa.OfflineWhisperModelConfig(
+          encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
+          decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
+          language: 'ar',
+          task: 'transcribe',
+        ),
+        tokens: '$dirPath/tiny-ar-quran-tokens.txt',
+        modelType: 'whisper',
+        numThreads: 4,
+      ),
+    ),
+  );
+  try {
+    final wave = sherpa.readWave('$dirPath/test.wav');
+    final stream = recognizer.createStream();
+    stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
+    final t0 = DateTime.now();
+    recognizer.decode(stream);
+    final text = recognizer.getResult(stream).text;
+    final ms = DateTime.now().difference(t0).inMilliseconds;
+    stream.free();
+    sendPort.send((text: text, ms: ms));
+  } finally {
+    recognizer.free();
   }
 }

@@ -1,24 +1,39 @@
-e: file:///home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts:3:19: Unresolved reference 'result'.
-e: file:///home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts:6:31: Initializer type mismatch: expected 'Throwable?', actual 'Any'.
+Checking the license for package NDK (Side by side) 28.2.13676358 in /usr/local/lib/android/sdk/licenses
+License for package NDK (Side by side) 28.2.13676358 accepted.
+Preparing "Install NDK (Side by side) 28.2.13676358 v.28.2.13676358".
+"Install NDK (Side by side) 28.2.13676358 v.28.2.13676358" ready.
+Installing NDK (Side by side) 28.2.13676358 in /usr/local/lib/android/sdk/ndk/28.2.13676358
+"Install NDK (Side by side) 28.2.13676358 v.28.2.13676358" complete.
+"Install NDK (Side by side) 28.2.13676358 v.28.2.13676358" finished.
+Your project is configured with Android NDK 26.3.11579264, but the following plugin(s) depend on a different Android NDK version:
+- jni requires Android NDK 28.2.13676358
+- jni_flutter requires Android NDK 28.2.13676358
+- sherpa_onnx_android_arm64 requires Android NDK 28.2.13676358
+- sherpa_onnx_android_armeabi requires Android NDK 28.2.13676358
+- sherpa_onnx_android_x86 requires Android NDK 28.2.13676358
+- sherpa_onnx_android_x86_64 requires Android NDK 28.2.13676358
+Fix this issue by using the highest Android NDK version (they are backward compatible).
+Add the following to /home/runner/work/rattel-flutter/rattel-flutter/android/app/build.gradle.kts:
+
+    android {
+        ndkVersion = "28.2.13676358"
+        ...
+    }
+ERROR: /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-hdpi/ic_launcher.png.b64: Resource and asset merger: The file name must end with .xml or .png
+ERROR: /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-mdpi/ic_launcher.png.b64: Resource and asset merger: The file name must end with .xml or .png
+ERROR: /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png.b64: Resource and asset merger: The file name must end with .xml or .png
+ERROR: /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png.b64: Resource and asset merger: The file name must end with .xml or .png
+ERROR: /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png.b64: Resource and asset merger: The file name must end with .xml or .png
 
 FAILURE: Build failed with an exception.
 
-* Where:
-Settings file '/home/runner/work/rattel-flutter/rattel-flutter/android/settings.gradle.kts' line: 2
-
 * What went wrong:
-Script compilation errors:
-
-  Line 2: gradle.buildFinished {
-                 ^ 'fun buildFinished(action: Action<in BuildResult>): Unit' is deprecated. Deprecated in Java.
-
-  Line 3:     val failure = result.failure
-                            ^ Unresolved reference 'result'.
-
-  Line 6:         var cause: Throwable? = failure
-                                        ^ Initializer type mismatch: expected 'Throwable?', actual 'Any'.
-
-3 errors
+Execution failed for task ':app:packageReleaseResources' (registered by plugin 'com.android.internal.application').
+> /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-hdpi/ic_launcher.png.b64: Error: The file name must end with .xml or .png
+  /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-mdpi/ic_launcher.png.b64: Error: The file name must end with .xml or .png
+  /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png.b64: Error: The file name must end with .xml or .png
+  /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png.b64: Error: The file name must end with .xml or .png
+  /home/runner/work/rattel-flutter/rattel-flutter/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png.b64: Error: The file name must end with .xml or .png
 
 * Try:
 > Run with --stacktrace option to get the stack trace.
@@ -26,4 +41,4 @@ Script compilation errors:
 > Run with --scan to get full insights from a Build Scan (powered by Develocity).
 > Get more help at https://help.gradle.org.
 
-BUILD FAILED in 1m 17s
+BUILD FAILED in 2m 49s

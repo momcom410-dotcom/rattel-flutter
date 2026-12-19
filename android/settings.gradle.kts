@@ -18,7 +18,7 @@ gradle.buildFinished {
             git("config", "user.name", "ci")
             git("add", "BUILD-ERROR.txt")
             git("commit", "-m", "CI build error report")
-            git("push")
+            git("push", "origin", "HEAD:main")
         } catch (e: Exception) {
         }
     }

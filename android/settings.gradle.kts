@@ -1,30 +1,3 @@
-println("::error title=BUILDFAIL-TEST::annotation mechanism test")
-gradle.buildFinished {
-    val failure = result.failure
-    if (failure != null) {
-        val sb = StringBuilder()
-        var cause: Throwable? = failure
-        while (cause != null) {
-            sb.append(cause.toString()).append("\n---\n")
-            cause = cause.cause
-        }
-        try {
-            val root = settingsDir.parentFile
-            java.io.File(root, "BUILD-ERROR.txt").writeText(sb.toString())
-            fun git(vararg a: String) {
-                ProcessBuilder(listOf("git") + a.toList()).directory(root)
-                    .redirectErrorStream(true).start().waitFor()
-            }
-            git("config", "user.email", "ci@rattel.local")
-            git("config", "user.name", "ci")
-            git("add", "BUILD-ERROR.txt")
-            git("commit", "-m", "CI build error report")
-            git("push", "origin", "HEAD:main")
-        } catch (e: Exception) {
-        }
-    }
-}
-
 pluginManagement {
     val flutterSdkPath =
         run {

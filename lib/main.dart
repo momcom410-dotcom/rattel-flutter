@@ -79,9 +79,8 @@ class _TestScreenState extends State<TestScreen> {
       final dirPath = dir.path;
       final port = ReceivePort();
       await Isolate.spawn(_recognizeEntry, (port.sendPort, dirPath));
-      final result = await port.first as ({String text, int ms});
-      log('٣. إنشاء recognizer: تمام');
-      log('٤. النص (${result.ms}ms): ${result.text}');
+      final result = await port.first as String;
+      log(result);
     } catch (e) {
       log('خطأ: $e');
     } finally {
@@ -95,7 +94,7 @@ class _TestScreenState extends State<TestScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('رتّل — اختبار المحرك v2')),
+      appBar: AppBar(title: const Text('رتّل — اختبار السرعة v3')),
       body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -148,32 +147,37 @@ class _TestScreenState extends State<TestScreen> {
 void _recognizeEntry((SendPort, String) args) {
   final (sendPort, dirPath) = args;
   sherpa.initBindings();
-  final recognizer = sherpa.OfflineRecognizer(
-    sherpa.OfflineRecognizerConfig(
-      model: sherpa.OfflineModelConfig(
-        whisper: sherpa.OfflineWhisperModelConfig(
-          encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
-          decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
-          language: 'ar',
-          task: 'transcribe',
+  final out = StringBuffer();
+  for (final threads in [2, 4, 8]) {
+    final recognizer = sherpa.OfflineRecognizer(
+      sherpa.OfflineRecognizerConfig(
+        model: sherpa.OfflineModelConfig(
+          whisper: sherpa.OfflineWhisperModelConfig(
+            encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
+            decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
+            language: 'ar',
+            task: 'transcribe',
+          ),
+          tokens: '$dirPath/tiny-ar-quran-tokens.txt',
+          modelType: 'whisper',
+          numThreads: threads,
         ),
-        tokens: '$dirPath/tiny-ar-quran-tokens.txt',
-        modelType: 'whisper',
-        numThreads: 4,
       ),
-    ),
-  );
-  try {
-    final wave = sherpa.readWave('$dirPath/test.wav');
-    final stream = recognizer.createStream();
-    stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
-    final t0 = DateTime.now();
-    recognizer.decode(stream);
-    final text = recognizer.getResult(stream).text;
-    final ms = DateTime.now().difference(t0).inMilliseconds;
-    stream.free();
-    sendPort.send((text: text, ms: ms));
-  } finally {
-    recognizer.free();
+    );
+    try {
+      final wave = sherpa.readWave('$dirPath/test.wav');
+      final stream = recognizer.createStream();
+      stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
+      final t0 = DateTime.now();
+      recognizer.decode(stream);
+      final text = recognizer.getResult(stream).text;
+      final ms = DateTime.now().difference(t0).inMilliseconds;
+      stream.free();
+      out.writeln('threads=$threads: ${ms}ms');
+      out.writeln(text);
+    } finally {
+      recognizer.free();
+    }
   }
+  sendPort.send(out.toString());
 }

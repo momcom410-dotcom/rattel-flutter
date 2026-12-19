@@ -19,6 +19,8 @@ class TestScreen extends StatefulWidget {
 class _TestScreenState extends State<TestScreen> {
   final List<String> lines = [];
   bool busy = false;
+  bool recording = false;
+  static const mic = MethodChannel('rattel/mic');
   double? progress;
 
   void log(String s) => setState(() => lines.add(s));
@@ -78,7 +80,11 @@ class _TestScreenState extends State<TestScreen> {
 
       final dirPath = dir.path;
       final port = ReceivePort();
-      await Isolate.spawn(_recognizeEntry, (port.sendPort, dirPath));
+      await Isolate.spawn(_recognizeEntry, (
+        port.sendPort,
+        dirPath,
+        'test.wav',
+      ));
       final result = await port.first as String;
       log(result);
     } catch (e) {
@@ -91,10 +97,45 @@ class _TestScreenState extends State<TestScreen> {
     }
   }
 
+  Future<void> toggleRecord() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory('${support.path}/rattel-model');
+      await dir.create(recursive: true);
+      if (!recording) {
+        await mic.invokeMethod('start', {'path': '${dir.path}/rec.wav'});
+        setState(() => recording = true);
+        log('بيسجّل… اقرأ الآية وبعدين دوس إيقاف');
+      } else {
+        await mic.invokeMethod('stop');
+        setState(() {
+          recording = false;
+          busy = true;
+        });
+        log('جارٍ التعرف على صوتك…');
+        final port = ReceivePort();
+        await Isolate.spawn(_recognizeEntry, (
+          port.sendPort,
+          dir.path,
+          'rec.wav',
+        ));
+        final result = await port.first as String;
+        log(result);
+        setState(() => busy = false);
+      }
+    } catch (e) {
+      log('خطأ تسجيل: $e');
+      setState(() {
+        recording = false;
+        busy = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('رتّل — اختبار السرعة v3')),
+      appBar: AppBar(title: const Text('رتّل — التسميع v4')),
       body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
@@ -122,6 +163,11 @@ class _TestScreenState extends State<TestScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: busy ? null : toggleRecord,
+              child: Text(recording ? 'إيقاف والتعرّف' : 'سمّع بصوتك 🎙'),
+            ),
             if (progress != null) ...[
               const SizedBox(height: 16),
               LinearProgressIndicator(value: progress),
@@ -144,40 +190,35 @@ class _TestScreenState extends State<TestScreen> {
   }
 }
 
-void _recognizeEntry((SendPort, String) args) {
-  final (sendPort, dirPath) = args;
+void _recognizeEntry((SendPort, String, String) args) {
+  final (sendPort, dirPath, wavName) = args;
   sherpa.initBindings();
-  final out = StringBuffer();
-  for (final threads in [2, 4, 8]) {
-    final recognizer = sherpa.OfflineRecognizer(
-      sherpa.OfflineRecognizerConfig(
-        model: sherpa.OfflineModelConfig(
-          whisper: sherpa.OfflineWhisperModelConfig(
-            encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
-            decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
-            language: 'ar',
-            task: 'transcribe',
-          ),
-          tokens: '$dirPath/tiny-ar-quran-tokens.txt',
-          modelType: 'whisper',
-          numThreads: threads,
+  final recognizer = sherpa.OfflineRecognizer(
+    sherpa.OfflineRecognizerConfig(
+      model: sherpa.OfflineModelConfig(
+        whisper: sherpa.OfflineWhisperModelConfig(
+          encoder: '$dirPath/tiny-ar-quran-encoder.int8.onnx',
+          decoder: '$dirPath/tiny-ar-quran-decoder.int8.onnx',
+          language: 'ar',
+          task: 'transcribe',
         ),
+        tokens: '$dirPath/tiny-ar-quran-tokens.txt',
+        modelType: 'whisper',
+        numThreads: 4,
       ),
-    );
-    try {
-      final wave = sherpa.readWave('$dirPath/test.wav');
-      final stream = recognizer.createStream();
-      stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
-      final t0 = DateTime.now();
-      recognizer.decode(stream);
-      final text = recognizer.getResult(stream).text;
-      final ms = DateTime.now().difference(t0).inMilliseconds;
-      stream.free();
-      out.writeln('threads=$threads: ${ms}ms');
-      out.writeln(text);
-    } finally {
-      recognizer.free();
-    }
+    ),
+  );
+  try {
+    final wave = sherpa.readWave('$dirPath/$wavName');
+    final stream = recognizer.createStream();
+    stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
+    final t0 = DateTime.now();
+    recognizer.decode(stream);
+    final text = recognizer.getResult(stream).text;
+    final ms = DateTime.now().difference(t0).inMilliseconds;
+    stream.free();
+    sendPort.send('النص (${ms}ms): $text');
+  } finally {
+    recognizer.free();
   }
-  sendPort.send(out.toString());
 }

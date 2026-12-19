@@ -39,3 +39,5 @@ Note: if the repo is public, GitHub Actions is free; if private, it
 consumes minutes from the account's monthly allowance.
 
 <!-- ci trigger -->
+
+Rattel v1.1.0: full app (onboarding, mushaf, tasmee, review, progress, settings).

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'core.dart';
 
@@ -21,9 +22,6 @@ class _TasmeePageState extends State<TasmeePage>
   late int from;
   late int to;
   bool loaded = false;
-  bool? ready;
-  double? progress;
-  bool downloading = false;
   bool recording = false;
   bool recognizing = false;
   bool done = false;
@@ -38,14 +36,23 @@ class _TasmeePageState extends State<TasmeePage>
   double level = 0;
   int elapsedSec = 0;
   Timer? _tick;
-  Timer? _partialTimer;
-  bool _partialBusy = false;
   bool liveActive = false;
   String liveNote = '';
   String _liveBase = '';
   String _liveCurrent = '';
   Completer<String>? _liveFinalWaiter;
   bool _finalizing = false;
+  // v8: Google SpeechRecognizer only — no on-device engine/model.
+  bool instantSession = false; // SR session running
+  String srLang = 'ar-EG';
+  int partialCount = 0;
+  int restartCount = 0;
+  int consecutiveErrors = 0;
+  int? lastErrorCode;
+  String lastHeard = '';
+  bool diagExpanded = false;
+  Map<dynamic, dynamic> diag = {};
+  bool permDenied = false;
   late final AnimationController _pulse;
 
   @override
@@ -61,34 +68,107 @@ class _TasmeePageState extends State<TasmeePage>
     MicChannel.onLevel = (l) {
       if (mounted && recording) setState(() => level = l);
     };
-    MicChannel.onAutoStopped = () {
-      if (mounted && recording) _finalize(auto: true);
-    };
     MicChannel.onLivePartial = (text) {
       if (!mounted || !recording) return;
+      partialCount++;
+      consecutiveErrors = 0;
       _liveCurrent = text;
+      lastHeard = _liveText;
       _revealFromLive();
+      if (diagExpanded) setState(() {});
+    };
+    MicChannel.onLiveReady = () {
+      if (mounted && recording && instantSession) {
+        setState(() => status = 'خدمة جوجل بتسمعك دلوقتي… اقرأ من حفظك.');
+      }
+    };
+    MicChannel.onLiveSpeech = () {
+      if (mounted && recording && instantSession) {
+        setState(() => status = 'سامعك… كمّل، وكل كلمة صح هتظهر في مكانها.');
+      }
     };
     MicChannel.onLiveFinal = (text) {
       if (text.trim().isNotEmpty) {
         _liveBase = ('$_liveBase $text').trim();
         _liveCurrent = '';
+        lastHeard = _liveBase;
         if (mounted && recording) _revealFromLive();
       }
       final w = _liveFinalWaiter;
-      if (w != null && !w.isCompleted) w.complete(_liveBase);
-    };
-    MicChannel.onLiveError = (code) {
-      // 9 = insufficient permissions, 5 = client error: live layer off.
-      if ((code == 9 || code == 5 || code == -1) && mounted) {
-        setState(() {
-          liveActive = false;
-          liveNote =
-              'الظهور الفوري مش متاح على الجهاز ده (محتاج خدمة جوجل الصوتية وإنترنت). '
-              'التصحيح دون إنترنت شغال وهيظهر بعد ما تخلص.';
-        });
+      if (w != null && !w.isCompleted) {
+        w.complete(_liveBase);
+        return;
+      }
+      // Session ended on silence: continue listening for the rest,
+      // or finish if every expected word already appeared.
+      if (mounted && recording && instantSession && !_finalizing) {
+        if (revealed >= expected.length && expected.isNotEmpty) {
+          _finalize(auto: true);
+        } else {
+          _restartInstant(delayMs: 300);
+        }
       }
     };
+    MicChannel.onLiveError = (code) {
+      if (!mounted) return;
+      setState(() {
+        lastErrorCode = code;
+        consecutiveErrors++;
+      });
+      if (!recording || !instantSession || _finalizing) return;
+      if (code == 9) {
+        // Insufficient permissions: stop and run the permission flow.
+        setState(() {
+          recording = false;
+          liveActive = false;
+          permDenied = true;
+          status = 'إذن الميكروفون مش ممنوح. دوس «طلب إذن الميكروفون» تحت ووافق، '
+              'أو افتح إعدادات التطبيق وفعّل الميكروفون.';
+        });
+        _tick?.cancel();
+        return;
+      }
+      if ((code == 12 || code == 13) && srLang == 'ar-EG') {
+        // Language not supported: fall back to ar-SA once.
+        srLang = 'ar-SA';
+        setState(() => status =
+            'اللهجة المصرية مش مدعومة على الجهاز، بنجرّب العربية الفصحى (ar-SA)…');
+        _restartInstant(delayMs: 400);
+        return;
+      }
+      if (code == 1 || code == 2) {
+        // Network error: التسميع الفوري يحتاج إنترنت. Retry a few
+        // times, then stop honestly with diagnostics open.
+        if (consecutiveErrors >= 3) {
+          setState(() {
+            recording = false;
+            liveActive = false;
+            diagExpanded = true;
+            status = 'الإنترنت مش واصل لخدمة جوجل الصوتية (${_srErrorAr(code)}). '
+                'التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية — '
+                'اتأكد من النت وجرّب تاني. التفاصيل في بطاقة التشخيص تحت.';
+          });
+          _tick?.cancel();
+          MicChannel.channel
+              .invokeMethod('liveCancel')
+              .catchError((_) => null);
+          _refreshDiag();
+          return;
+        }
+        setState(() => status =
+            'مشكلة شبكة مع خدمة جوجل (${_srErrorAr(code)}). بنعيد المحاولة…');
+        _restartInstant(delayMs: 900);
+        return;
+      }
+      // 6 speech timeout / 7 no match / 8 busy / 5 client / others:
+      // keep listening — he may just be pausing between ayahs.
+      setState(() => status = consecutiveErrors >= 3
+          ? 'لسه بسمعك… (${_srErrorAr(code)}) قرّب من الميكروفون واقرأ بصوت واضح، '
+              'أو دوس إيقاف لو خلصت.'
+          : 'بيسمعك… اقرأ من حفظك.');
+      _restartInstant(delayMs: code == 8 ? 800 : 350);
+    };
+    _refreshDiag();
     Quran.load().then((_) {
       if (mounted) {
         setState(() {
@@ -97,19 +177,146 @@ class _TasmeePageState extends State<TasmeePage>
         });
       }
     });
-    modelReady().then((r) {
-      if (!mounted) return;
-      setState(() => ready = r);
-      if (r) Engine.warmUp().catchError((_) {});
-    });
   }
 
   @override
   void dispose() {
     _tick?.cancel();
-    _partialTimer?.cancel();
+    MicChannel.channel.invokeMethod('liveCancel').catchError((_) => null);
     _pulse.dispose();
     super.dispose();
+  }
+
+  // ---------- v8: diagnostics + permission + instant session ----------
+  Future<void> _refreshDiag() async {
+    try {
+      final info = await MicChannel.channel.invokeMethod('diagInfo');
+      if (mounted && info is Map) setState(() => diag = info);
+    } catch (_) {}
+  }
+
+  String _srErrorAr(int code) {
+    switch (code) {
+      case 1:
+        return 'خطأ شبكة: النت قطع أو بطيء';
+      case 2:
+        return 'خطأ شبكة: الخدمة مش واصلة';
+      case 3:
+        return 'خطأ تسجيل صوت من الجهاز';
+      case 4:
+        return 'خطأ من خادم جوجل';
+      case 5:
+        return 'خطأ داخلي في خدمة التعرف';
+      case 6:
+        return 'مسمعش كلام في الوقت المسموح';
+      case 7:
+        return 'مسمعش كلمات واضحة';
+      case 8:
+        return 'خدمة التعرف مشغولة، بنعيد';
+      case 9:
+        return 'إذن الميكروفون مش ممنوح';
+      case 10:
+        return 'طلبات كتير على الخدمة، استنى شوية';
+      case 11:
+        return 'الخدمة مش متصلة';
+      case 12:
+        return 'اللغة دي مش مدعومة على الجهاز';
+      case 13:
+        return 'اللغة دي مش متاحة للتنزيل/الاستخدام';
+      default:
+        return 'خطأ غير معروف برقم $code';
+    }
+  }
+
+  /// Permission-first: explain in Arabic, then the system dialog.
+  /// Returns true only when RECORD_AUDIO is actually granted.
+  Future<bool> _ensurePermission() async {
+    bool granted = false;
+    try {
+      granted =
+          await MicChannel.channel.invokeMethod('checkPermission') == true;
+    } catch (_) {}
+    if (granted) {
+      if (mounted) setState(() => permDenied = false);
+      return true;
+    }
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('إذن الميكروفون'),
+          content: const Text(
+            'عشان رتّل يسمعك وانت بتسمّع ويصححلك كلمة بكلمة، '
+            'محتاج إذن الميكروفون.\n\n'
+            'التسميع الفوري بيشتغل بخدمة جوجل الصوتية بالإنترنت، '
+            'وصوتك بيروح لها عشان الكلمات تظهر وانت بتتكلم.\n\n'
+            'دوس «موافق» وهيظهرلك طلب الإذن الرسمي من أندرويد.',
+            style: TextStyle(height: 1.7),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('لأ، بعدين')),
+            FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: kGreen),
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('موافق، اطلب الإذن')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) {
+      if (mounted) {
+        setState(() {
+          permDenied = true;
+          status = 'من غير إذن الميكروفون مش هنقدر نسمعك. '
+              'دوس الميكروفون تاني لما تكون جاهز توافق.';
+        });
+      }
+      return false;
+    }
+    try {
+      granted =
+          await MicChannel.channel.invokeMethod('requestPermission') == true;
+    } catch (_) {
+      granted = false;
+    }
+    await _refreshDiag();
+    if (!granted && mounted) {
+      setState(() {
+        permDenied = true;
+        status = 'إذن الميكروفون اترفض. افتح إعدادات التطبيق من الزرار تحت '
+            'وفعّل «الميكروفون»، وبعدين ارجع سمّع.';
+      });
+    } else if (mounted) {
+      setState(() => permDenied = false);
+    }
+    return granted;
+  }
+
+  Future<void> _startInstantSession() async {
+    await MicChannel.channel
+        .invokeMethod('liveStart', {'lang': srLang});
+  }
+
+  void _restartInstant({int delayMs = 350}) {
+    if (!recording || !instantSession || _finalizing) return;
+    restartCount++;
+    Future.delayed(Duration(milliseconds: delayMs), () async {
+      if (!mounted || !recording || !instantSession || _finalizing) return;
+      try {
+        await _startInstantSession();
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            lastErrorCode = -2;
+            status = 'خدمة جوجل الصوتية وقفت: $e — شوف بطاقة التشخيص تحت.';
+          });
+        }
+      }
+    });
   }
 
   void _rebuild() {
@@ -122,36 +329,6 @@ class _TasmeePageState extends State<TasmeePage>
     peeks = 0;
     peekShown = false;
     status = '';
-  }
-
-  Future<void> _download() async {
-    setState(() {
-      downloading = true;
-      progress = 0;
-      status = '';
-    });
-    try {
-      await downloadModel(Store.modelChoice, (p) {
-        if (mounted) setState(() => progress = p);
-      });
-      await Engine.warmUp();
-      if (mounted) {
-        setState(() {
-          ready = true;
-          downloading = false;
-          progress = null;
-          status = 'نموذج الصوت جاهز. دوس الميكروفون وسمّع.';
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          downloading = false;
-          progress = null;
-          status = 'التنزيل مكملش: $e — جرّب تاني وانت على واي فاي.';
-        });
-      }
-    }
   }
 
   String get _liveText => ('$_liveBase $_liveCurrent').trim();
@@ -185,99 +362,69 @@ class _TasmeePageState extends State<TasmeePage>
   }
 
   Future<void> _start() async {
+    // 1) Permission first — never start anything without the grant.
+    if (!await _ensurePermission()) return;
+    await _refreshDiag();
+    final srAvailable = diag['srAvailable'] == true;
+    final online = diag['online'] == true;
+    if (!srAvailable) {
+      if (mounted) {
+        setState(() {
+          liveActive = false;
+          diagExpanded = true;
+          liveNote = 'خدمة جوجل الصوتية مش متاحة على الجهاز ده.';
+          status = 'التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية، '
+              'والخدمة مش متاحة هنا. '
+              '${diag['googleInstalled'] == true && diag['googleEnabled'] != true ? 'تطبيق جوجل مثبت بس مقفول — فعّله من بطاقة التشخيص تحت.' : 'اتأكد إن تطبيق جوجل مثبت ومفعّل ومحدّث.'} '
+              'التفاصيل في بطاقة التشخيص تحت.';
+        });
+      }
+      return;
+    }
     try {
-      final dir = await modelDir();
       setState(() {
         _rebuild();
         recording = true;
+        instantSession = true;
         elapsedSec = 0;
         level = 0;
-        status = 'بيسمعك… اقرأ من حفظك، وهيقف لوحده لما تخلص.';
+        partialCount = 0;
+        restartCount = 0;
+        consecutiveErrors = 0;
+        lastErrorCode = null;
+        lastHeard = '';
+        status = 'بيجهّز خدمة جوجل الصوتية…';
       });
       _liveBase = '';
       _liveCurrent = '';
-      await MicChannel.channel
-          .invokeMethod('start', {'path': '${dir.path}/rec.wav'});
-      // Live instant-reveal layer (best effort; whisper remains the judge).
-      try {
-        await MicChannel.channel.invokeMethod('liveStart');
-        if (mounted) {
-          setState(() {
-            liveActive = true;
-            liveNote = 'الظهور الفوري شغال: كل كلمة تقولها صح هتظهر في مكانها.';
-          });
-        }
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            liveActive = false;
-            liveNote =
-                'الظهور الفوري مش متاح (محتاج خدمة جوجل الصوتية وإنترنت). '
-                'التصحيح دون إنترنت شغال وهيظهر بعد ما تخلص.';
-          });
-        }
-      }
-      Engine.warmUp().catchError((_) {});
       _tick?.cancel();
       _tick = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted && recording) setState(() => elapsedSec++);
       });
-      // Progressive correction while he is still reciting: snapshot the
-      // audio so far every few seconds and reveal matched words live.
-      _partialTimer?.cancel();
-      _partialTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-        _partialPass();
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        recording = false;
-        status = '$e'.contains('no_permission')
-            ? 'محتاجين إذن الميكروفون. دوس سمّع تاني ووافق على الإذن.'
-            : 'حصل خطأ: $e';
-      });
-    }
-  }
-
-  Future<void> _partialPass() async {
-    if (!recording || _partialBusy || _finalizing || elapsedSec < 3) return;
-    _partialBusy = true;
-    try {
-      final dir = await modelDir();
-      final snap = '${dir.path}/snap.wav';
-      await MicChannel.channel.invokeMethod('snapshot', {'path': snap});
-      if (!recording || _finalizing) return;
-      final (_, text) = await Engine.recognize(snap);
-      if (!mounted || !recording || _finalizing) return;
-      final heard =
-          text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-      if (heard.isEmpty) return;
-      final result = alignWords(expected, heard);
-      // Reveal only a confident prefix; never show red while recording.
-      var prefix = 0;
-      for (var i = 0; i < expected.length; i++) {
-        if (result.marks[i] == Mark.correct ||
-            result.marks[i] == Mark.uncertain) {
-          prefix = i + 1;
-        } else {
-          break;
-        }
-      }
-      if (prefix > revealed) {
+      // Google SpeechRecognizer owns the mic — nothing else records.
+      await _startInstantSession();
+      if (mounted) {
         setState(() {
-          for (var i = 0; i < prefix; i++) {
-            marks[i] = result.marks[i] == Mark.error
-                ? Mark.uncertain
-                : result.marks[i];
-            heardFor[i] = result.heardFor[i];
-          }
-          revealed = prefix;
+          liveActive = true;
+          liveNote = online
+              ? 'التسميع الفوري شغال: خدمة جوجل بتسمعك، وكل كلمة صح هتظهر في مكانها وانت بتتكلم.'
+              : 'النت شكله مقطوع — التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية.';
+          status = 'بيسمعك… اقرأ من حفظك.';
         });
       }
-    } catch (_) {
-      // Partial pass is best-effort; the final pass decides.
-    } finally {
-      _partialBusy = false;
+    } catch (e) {
+      if (!mounted) return;
+      _tick?.cancel();
+      setState(() {
+        recording = false;
+        instantSession = false;
+        liveActive = false;
+        diagExpanded = true;
+        status = '$e'.contains('no_permission')
+            ? 'محتاجين إذن الميكروفون. دوس سمّع تاني ووافق على الإذن.'
+            : 'خدمة جوجل الصوتية مردتش: $e — شوف بطاقة التشخيص تحت.';
+      });
+      _refreshDiag();
     }
   }
 
@@ -285,12 +432,8 @@ class _TasmeePageState extends State<TasmeePage>
     if (_finalizing) return;
     _finalizing = true;
     _tick?.cancel();
-    _partialTimer?.cancel();
+    instantSession = false;
     try {
-      final dir = await modelDir();
-      if (!auto) {
-        await MicChannel.channel.invokeMethod('stop');
-      }
       if (!mounted) return;
       setState(() {
         recording = false;
@@ -298,30 +441,21 @@ class _TasmeePageState extends State<TasmeePage>
         level = 0;
         status = 'جارٍ التصحيح…';
       });
-      // Stop live layer and collect its final transcript (short wait).
       _liveFinalWaiter = Completer<String>();
       try {
         await MicChannel.channel.invokeMethod('liveStop');
       } catch (_) {}
       final liveText = await _liveFinalWaiter!.future
-          .timeout(const Duration(milliseconds: 1600),
+          .timeout(const Duration(milliseconds: 2200),
               onTimeout: () => _liveText)
           .catchError((_) => _liveText);
       _liveFinalWaiter = null;
-      final (ms, whisperText) =
-          await Engine.recognize('${dir.path}/rec.wav');
+      try {
+        await MicChannel.channel.invokeMethod('liveCancel');
+      } catch (_) {}
       if (!mounted) return;
-      // Score BOTH transcripts, keep the fairer one (fewer clear errors,
-      // then more correct). Bias to the user when they disagree.
-      AlignResult score(String t) => alignWords(
-          expected,
-          t.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList());
-      final wScore = score(whisperText);
-      final lScore = score(liveText);
-      final useLive = lScore.errors < wScore.errors ||
-          (lScore.errors == wScore.errors &&
-              lScore.correct > wScore.correct);
-      _finish(useLive ? liveText : whisperText, ms);
+      _finish(liveText, elapsedSec * 1000, instant: true);
+      _refreshDiag();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -334,7 +468,7 @@ class _TasmeePageState extends State<TasmeePage>
     }
   }
 
-  void _finish(String text, int ms) {
+  void _finish(String text, int ms, {bool instant = false}) {
     final heard =
         text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
     final result = alignWords(expected, heard);
@@ -381,11 +515,11 @@ class _TasmeePageState extends State<TasmeePage>
       recognizing = false;
       done = true;
       status = heardNothing
-          ? 'النموذج مسمعش صوت واضح المرة دي. قرّب من الميكروفون وجرّب تاني — دي مش غلطتك.'
+          ? 'خدمة جوجل مسمعتش صوت واضح المرة دي. قرّب من الميكروفون وجرّب تاني — دي مش غلطتك.'
           : result.errors == 0
               ? 'أحسنت، مفيش أخطاء واضحة. '
-                  '${result.uncertain > 0 ? '${arNum(result.uncertain)} كلمات النموذج سمعها قريبة فمعلّمهاش غلط. ' : ''}'
-                  'التصحيح خد ${(ms / 1000).toStringAsFixed(1)} ثانية.'
+                  '${result.uncertain > 0 ? '${arNum(result.uncertain)} كلمات اتسمعت قريبة فمعلّمنهاش غلط. ' : ''}'
+                  '${instant ? 'الكلمات ظهرت وانت بتتكلم.' : 'التصحيح خد ${(ms / 1000).toStringAsFixed(1)} ثانية.'}'
               : 'فيه ${arNum(result.errors)} ${result.errors == 1 ? 'خطأ واضح' : 'أخطاء واضحة'} متعلم تحتها بخط أحمر، '
                   'والباقي صح${result.uncertain > 0 ? ' أو قريب فمتحسبش غلط' : ''}. '
                   'الآيات اللي فيها خطأ اتضافت للمراجعة بكره.';
@@ -510,48 +644,6 @@ class _TasmeePageState extends State<TasmeePage>
     );
   }
 
-  Widget _modelCard() {
-    final choice = Store.modelChoice;
-    final total = modelTotal(choice);
-    return appCard(
-      context,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('نموذج الصوت', style: sectionTitle(context)),
-          const SizedBox(height: 8),
-          Text(
-            'حجم النموذج: $total بايت (حوالي ${(total / 1000000).toStringAsFixed(1)} ميجا). '
-            'بيتنزّل مرة واحدة ويتخزن على الجهاز، وبعدها التسميع وكشف الخطأ '
-            'يشتغلوا من غير إنترنت ومجانًا.',
-            style: const TextStyle(fontSize: 15, height: 1.6),
-          ),
-          const SizedBox(height: 14),
-          if (progress != null) ...[
-            LinearProgressIndicator(value: progress, color: kGreen),
-            const SizedBox(height: 8),
-            Text('تقدم التنزيل: ${(progress! * 100).toStringAsFixed(1)}٪'),
-            const SizedBox(height: 12),
-          ],
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: kGreen,
-                minimumSize: const Size.fromHeight(50)),
-            onPressed: downloading ? null : _download,
-            child: Text(downloading ? 'جارٍ التنزيل…' : 'نزّل النموذج دلوقتي'),
-          ),
-          TextButton(
-            onPressed: downloading
-                ? null
-                : () => setState(() => status =
-                    'تمام، نزّله بعدين من هنا أو من الإعدادات. باقي التطبيق شغال.'),
-            child: const Text('نزّله بعدين'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _mushafPage() {
     final dark = isDark(context);
     final showAll = peekShown;
@@ -648,7 +740,7 @@ class _TasmeePageState extends State<TasmeePage>
   }
 
   Widget _micButton() {
-    final canRecord = ready == true && !downloading && !recognizing;
+    final canRecord = !recognizing;
     return Column(
       children: [
         if (recording) ...[
@@ -679,7 +771,7 @@ class _TasmeePageState extends State<TasmeePage>
           ),
           const SizedBox(height: 6),
           Text(
-            '${(elapsedSec ~/ 60).toString().padLeft(2, '0')}:${(elapsedSec % 60).toString().padLeft(2, '0')} — بيقف لوحده لما تسكت',
+            '${(elapsedSec ~/ 60).toString().padLeft(2, '0')}:${(elapsedSec % 60).toString().padLeft(2, '0')} — خدمة جوجل بتسمعك',
             style: TextStyle(fontSize: 14, color: mutedColor(context)),
           ),
           const SizedBox(height: 10),
@@ -726,7 +818,7 @@ class _TasmeePageState extends State<TasmeePage>
           recognizing
               ? 'جارٍ التصحيح…'
               : recording
-                  ? 'دوس للإيقاف، أو اسكت وهيقف لوحده'
+                  ? 'دوس للإيقاف والتصحيح'
                   : 'سمّع بصوتك',
           style: TextStyle(
               fontSize: 16,
@@ -770,13 +862,13 @@ class _TasmeePageState extends State<TasmeePage>
           ),
           const SizedBox(height: 12),
           Text(
-            'الغير مؤكد معناه النموذج سمع الكلمة قريبة من الصح، فمتحسبتش غلط ومش هتروح للمراجعة. '
+            'الغير مؤكد معناه الكلمة اتسمعت قريبة من الصح، فمتحسبتش غلط ومش هتروح للمراجعة. '
             'الأحمر بس هو الخطأ الواضح.',
             style: TextStyle(fontSize: 13.5, height: 1.6, color: mutedColor(context)),
           ),
           if (heardText.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Text('النموذج سمعك بتقول:',
+            Text('خدمة جوجل سمعتك بتقول:',
                 style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.bold,
@@ -805,6 +897,137 @@ class _TasmeePageState extends State<TasmeePage>
     );
   }
 
+  String _diagReport() {
+    String yn(dynamic v) => v == true ? 'نعم' : 'لا';
+    return [
+      'تقرير تشخيص رتّل 1.3.0',
+      'إذن الميكروفون: ${diag['permission'] == true ? 'ممنوح' : 'مش ممنوح'}',
+      'خدمة التعرف الصوتي متاحة: ${yn(diag['srAvailable'])}',
+      'اسم الخدمة: ${diag['serviceName'] ?? ''} (${diag['servicePackage'] ?? ''})',
+      'تطبيق جوجل مثبت: ${yn(diag['googleInstalled'])} — مفعّل: ${yn(diag['googleEnabled'])}',
+      'الإنترنت واصل: ${yn(diag['online'])}',
+      'أندرويد: ${diag['androidVersion'] ?? ''} (SDK ${diag['sdkInt'] ?? ''})',
+      'الوضع: تسميع فوري بخدمة جوجل الصوتية (يحتاج إنترنت)',
+      'لغة التعرف: $srLang',
+      'نتائج جزئية وصلت: $partialCount',
+      'إعادات تشغيل الجلسة: $restartCount',
+      'آخر نص اتسمع: $lastHeard',
+      'آخر خطأ: ${lastErrorCode == null ? 'مفيش' : '$lastErrorCode — ${_srErrorAr(lastErrorCode!)}'}',
+    ].join('\n');
+  }
+
+  Widget _diagCard() {
+    String yn(dynamic v) => v == true ? 'نعم' : 'لا';
+    Widget row(String k, String v) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 150,
+                child: Text(k,
+                    style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.bold,
+                        color: mutedColor(context))),
+              ),
+              Expanded(
+                  child: Text(v,
+                      style: const TextStyle(fontSize: 13.5, height: 1.55))),
+            ],
+          ),
+        );
+    return appCard(
+      context,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: () async {
+              await _refreshDiag();
+              if (mounted) setState(() => diagExpanded = !diagExpanded);
+            },
+            child: Row(
+              children: [
+                Icon(Icons.monitor_heart_outlined,
+                    size: 20, color: mutedColor(context)),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text('تشخيص التسميع',
+                        style: sectionTitle(context))),
+                Icon(diagExpanded ? Icons.expand_less : Icons.expand_more,
+                    color: mutedColor(context)),
+              ],
+            ),
+          ),
+          if (diagExpanded) ...[
+            const SizedBox(height: 10),
+            row('إذن الميكروفون',
+                diag['permission'] == true ? 'ممنوح ✓' : 'مش ممنوح ✗'),
+            row('خدمة جوجل الصوتية', yn(diag['srAvailable'])),
+            row('اسم خدمة التعرف',
+                '${diag['serviceName'] ?? ''} ${diag['servicePackage'] ?? ''}'
+                    .trim()),
+            row('تطبيق جوجل',
+                'مثبت: ${yn(diag['googleInstalled'])} — مفعّل: ${yn(diag['googleEnabled'])}'),
+            row('الإنترنت', yn(diag['online'])),
+            row('الوضع الحالي', 'تسميع فوري بخدمة جوجل (يحتاج إنترنت)'),
+            row('نتائج جزئية وصلت', arNum(partialCount)),
+            row('آخر نص اتسمع', lastHeard.isEmpty ? 'لسه مفيش' : lastHeard),
+            row('آخر خطأ',
+                lastErrorCode == null
+                    ? 'مفيش'
+                    : 'رقم ${arNum(lastErrorCode!)} — ${_srErrorAr(lastErrorCode!)}'),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await _ensurePermission();
+                    await _refreshDiag();
+                  },
+                  icon: const Icon(Icons.mic, size: 18),
+                  label: const Text('طلب إذن الميكروفون'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => MicChannel.channel
+                      .invokeMethod('openAppSettings')
+                      .catchError((_) => null),
+                  icon: const Icon(Icons.settings, size: 18),
+                  label: const Text('إعدادات التطبيق'),
+                ),
+                if (diag['googleInstalled'] == true &&
+                    diag['googleEnabled'] != true)
+                  OutlinedButton.icon(
+                    onPressed: () => MicChannel.channel
+                        .invokeMethod('openGoogleAppSettings')
+                        .catchError((_) => null),
+                    icon: const Icon(Icons.g_mobiledata, size: 18),
+                    label: const Text('فعّل تطبيق جوجل'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(
+                        ClipboardData(text: _diagReport()));
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('اتنسخ تقرير التشخيص.')));
+                    }
+                  },
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: const Text('نسخ التقرير'),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -815,11 +1038,26 @@ class _TasmeePageState extends State<TasmeePage>
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: [
                 _rangePicker(),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.bolt, size: 17, color: kListen),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية — '
+                        'كل كلمة صح هتظهر في مكانها وانت بتتكلم.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 13.5,
+                            height: 1.55,
+                            color: mutedColor(context)),
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 16),
-                if (ready == false) ...[
-                  _modelCard(),
-                  const SizedBox(height: 16),
-                ],
                 _mushafPage(),
                 const SizedBox(height: 12),
                 Row(
@@ -862,14 +1100,6 @@ class _TasmeePageState extends State<TasmeePage>
                 ),
                 const SizedBox(height: 18),
                 _micButton(),
-                if (ready != true && !downloading)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text('نزّل نموذج الصوت الأول عشان التسميع يشتغل.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            fontSize: 14, color: mutedColor(context))),
-                  ),
                 if (status.isNotEmpty) ...[
                   const SizedBox(height: 18),
                   appCard(
@@ -898,10 +1128,44 @@ class _TasmeePageState extends State<TasmeePage>
                     ],
                   ),
                 ],
+                if (permDenied) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                              backgroundColor: kGreen,
+                              minimumSize: const Size.fromHeight(48)),
+                          onPressed: () async {
+                            await _ensurePermission();
+                            await _refreshDiag();
+                          },
+                          icon: const Icon(Icons.mic),
+                          label: const Text('طلب إذن الميكروفون'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48)),
+                          onPressed: () => MicChannel.channel
+                              .invokeMethod('openAppSettings')
+                              .catchError((_) => null),
+                          icon: const Icon(Icons.settings),
+                          label: const Text('إعدادات التطبيق'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (done) ...[
                   const SizedBox(height: 16),
                   _resultCard(),
                 ],
+                const SizedBox(height: 16),
+                _diagCard(),
               ],
             ),
     );

@@ -18,12 +18,12 @@ class _OnboardingState extends State<Onboarding> {
       Icons.mic,
       'رتّل يسمعك',
       'سمّع من حفظك، والتطبيق يصحح لك كلمة كلمة. '
-          'الغلط الواضح بس هو اللي يتعلم — لو النموذج سمعك قريب من الصح، مش هيحسبها غلط.'
+          'كل كلمة صح هتظهر في مكانها وانت بتتكلم، والغلط الواضح بس هو اللي يتعلم.'
     ),
     (
-      Icons.cloud_off,
-      'مجاني ومن غير إنترنت',
-      'كشف الخطأ يشتغل على جهازك بعد تنزيل نموذج الصوت مرة واحدة. '
+      Icons.bolt,
+      'فوري ومجاني',
+      'التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية، من غير تنزيل نماذج. '
           'لا حساب، ولا اشتراك، ولا إعلانات، ولا نوافذ دفع.'
     ),
     (
@@ -868,161 +868,11 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController nameCtrl;
-  bool? tinyReady;
-  bool? baseReady;
-  double? progress;
-  String? downloadingChoice;
 
   @override
   void initState() {
     super.initState();
     nameCtrl = TextEditingController(text: Store.name);
-    _refreshModels();
-  }
-
-  Future<void> _refreshModels() async {
-    final t = await modelReady('tiny');
-    final b = await modelReady('base');
-    if (mounted) {
-      setState(() {
-        tinyReady = t;
-        baseReady = b;
-      });
-    }
-  }
-
-  Future<void> _download(String choice) async {
-    setState(() {
-      downloadingChoice = choice;
-      progress = 0;
-    });
-    try {
-      await downloadModel(choice, (p) {
-        if (mounted) setState(() => progress = p);
-      });
-      if (Store.modelChoice == choice) {
-        await Engine.shutdown();
-        Engine.warmUp().catchError((_) {});
-      }
-      await _refreshModels();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('التنزيل مكملش: $e')));
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          downloadingChoice = null;
-          progress = null;
-        });
-      }
-    }
-  }
-
-  Future<void> _chooseModel(String choice) async {
-    Store.data['model'] = choice;
-    await Store.save();
-    await Engine.shutdown();
-    final ready = await modelReady(choice);
-    if (ready) Engine.warmUp().catchError((_) {});
-    if (mounted) setState(() {});
-  }
-
-  Widget _modelRow({
-    required String choice,
-    required String title,
-    required String desc,
-    required bool? ready,
-    required int total,
-  }) {
-    final selected = Store.modelChoice == choice;
-    final downloading = downloadingChoice == choice;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: selected ? kGreen : kGoldSoft.withValues(alpha: 0.5),
-            width: selected ? 1.6 : 1),
-        color: selected
-            ? (isDark(context)
-                ? kGreenDeep.withValues(alpha: 0.5)
-                : const Color(0xFFEFF3E4))
-            : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(selected
-                  ? Icons.radio_button_checked
-                  : Icons.radio_button_unchecked,
-                  color: selected ? kGreen : mutedColor(context)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(title,
-                    style: const TextStyle(
-                        fontSize: 16.5, fontWeight: FontWeight.bold)),
-              ),
-              Text(
-                ready == null
-                    ? '…'
-                    : ready
-                        ? 'موجود على الجهاز'
-                        : 'مش منزّل',
-                style: TextStyle(
-                    fontSize: 13,
-                    color: ready == true ? kGreen : mutedColor(context)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(desc,
-              style: TextStyle(
-                  fontSize: 14, height: 1.65, color: mutedColor(context))),
-          const SizedBox(height: 6),
-          Text('الحجم: $total بايت (حوالي ${(total / 1000000).toStringAsFixed(1)} ميجا)',
-              style: const TextStyle(fontSize: 13.5)),
-          if (downloading && progress != null) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: progress, color: kGreen),
-            const SizedBox(height: 6),
-            Text('تقدم التنزيل: ${(progress! * 100).toStringAsFixed(1)}٪'),
-          ],
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              if (!selected)
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: downloadingChoice != null
-                        ? null
-                        : () => _chooseModel(choice),
-                    child: const Text('استخدمه'),
-                  ),
-                ),
-              if (!selected && ready == false) const SizedBox(width: 10),
-              if (ready == false)
-                Expanded(
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(backgroundColor: kGreen),
-                    onPressed:
-                        downloadingChoice != null ? null : () => _download(choice),
-                    child: Text(downloading ? 'جارٍ التنزيل…' : 'نزّله'),
-                  ),
-                ),
-              if (selected && ready == true)
-                const Expanded(
-                  child: Text('ده النموذج الشغال دلوقتي في التسميع.',
-                      style: TextStyle(fontSize: 14, color: kGreen)),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   @override
@@ -1060,31 +910,46 @@ class _SettingsPageState extends State<SettingsPage> {
           appCard(
             context,
             Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('نموذج الصوت والدقة', style: sectionTitle(context)),
+                Text('التسميع والأذونات', style: sectionTitle(context)),
                 const SizedBox(height: 8),
                 Text(
-                  'النموذج الأكبر بيسمع أدق وبيغلط أقل في التصحيح، '
-                  'بس تنزيله أكبر وتصحيحه أبطأ شوية. اختار اللي يناسبك.',
+                  'التسميع الفوري يحتاج إنترنت وخدمة جوجل الصوتية — '
+                  'هي اللي بتسمعك وكل كلمة صح بتظهر وانت بتتكلم. '
+                  'مفيش نموذج بيتنزّل ولا حاجة بتتخزن من صوتك عندنا.',
                   style: TextStyle(
                       fontSize: 14, height: 1.65, color: mutedColor(context)),
                 ),
-                const SizedBox(height: 14),
-                _modelRow(
-                  choice: 'tiny',
-                  title: 'النموذج السريع',
-                  desc: 'الأسرع في التصحيح، ودقته كويسة. ده الافتراضي.',
-                  ready: tinyReady,
-                  total: kTinyTotal,
-                ),
                 const SizedBox(height: 12),
-                _modelRow(
-                  choice: 'base',
-                  title: 'النموذج الأدق',
-                  desc: 'دقة أعلى في سماع الكلمات وتصحيح أعدل، مقابل تنزيل أكبر وتصحيح أبطأ.',
-                  ready: baseReady,
-                  total: kBaseTotal,
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: kGreen,
+                      minimumSize: const Size.fromHeight(50)),
+                  onPressed: () async {
+                    MicChannel.install();
+                    final granted = await MicChannel.channel
+                        .invokeMethod('requestPermission')
+                        .catchError((_) => false);
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(granted == true
+                            ? 'إذن الميكروفون ممنوح ✓'
+                            : 'الإذن اترفض. فعّله من إعدادات التطبيق في أندرويد.')));
+                  },
+                  icon: const Icon(Icons.mic),
+                  label: const Text('طلب إذن الميكروفون'),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50)),
+                  onPressed: () => MicChannel.channel
+                      .invokeMethod('openAppSettings')
+                      .catchError((_) => null),
+                  icon: const Icon(Icons.settings),
+                  label: const Text('فتح إعدادات التطبيق'),
                 ),
               ],
             ),
@@ -1145,8 +1010,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 Text('البيانات والخصوصية', style: sectionTitle(context)),
                 const SizedBox(height: 10),
                 Text(
-                  'كل بياناتك على جهازك بس: الاسم، الجلسات، الأخطاء، المراجعة. '
-                  'مفيش حساب ولا خادم بياخد بياناتك، وصوتك بيتحلل على الجهاز ومبيطلعش بره.',
+                  'بياناتك على جهازك بس: الاسم، الجلسات، الأخطاء، المراجعة. '
+                  'مفيش حساب. التسميع الفوري بيشتغل بخدمة جوجل الصوتية بالإنترنت، '
+                  'وصوتك بيروح لها وقت التسميع عشان الكلمات تظهر وانت بتتكلم.',
                   style: TextStyle(
                       fontSize: 15, height: 1.65, color: mutedColor(context)),
                 ),
@@ -1167,7 +1033,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: AlertDialog(
                           title: const Text('حذف كل البيانات؟'),
                           content: const Text(
-                              'هيتمسح الاسم والجلسات والأخطاء والمراجعة من الجهاز. نموذج الصوت هيفضل موجود.'),
+                              'هيتمسح الاسم والجلسات والأخطاء والمراجعة من الجهاز.'),
                           actions: [
                             TextButton(
                                 onPressed: () => Navigator.pop(c, false),
@@ -1181,11 +1047,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     );
                     if (ok == true) {
                       final keepDark = Store.dark;
-                      final keepModel = Store.modelChoice;
                       Store.data = {
                         'onboarded': true,
                         'dark': keepDark,
-                        'model': keepModel,
                       };
                       await Store.save();
                       if (!mounted) return;
@@ -1210,11 +1074,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 Text('حول التطبيق', style: sectionTitle(context)),
                 const SizedBox(height: 10),
                 Text(
-                  'رتّل — الإصدار 1.2.0\n'
-                  'تسميع وكشف خطأ مجاني على الجهاز، من غير حساب ولا اشتراك ولا إعلانات.\n'
+                  'رتّل — الإصدار 1.3.0\n'
+                  'تسميع فوري وكشف خطأ مجاني بخدمة جوجل الصوتية، من غير حساب ولا اشتراك ولا إعلانات.\n'
                   'النص القرآني العثماني من مشروع تنزيل (Tanzil.net) كما هو دون تعديل، '
                   'بترخيص المشاع الإبداعي CC BY 3.0.\n'
-                  'نموذج التعرف على الصوت من ترتيل (Tarteel) بصيغة sherpa-onnx.\n'
                   'خط المصحف: أميري قرآن، وخط الواجهة: IBM Plex Sans Arabic (ترخيص OFL).\n'
                   'صوت الآيات: مشاري راشد العفاسي، ويحتاج إنترنت للاستماع.',
                   style: TextStyle(

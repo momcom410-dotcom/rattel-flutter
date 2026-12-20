@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 // ---------- Identity ----------
 const kGreen = Color(0xFF14532D);
@@ -224,7 +222,6 @@ class Store {
   static bool get onboarded => data['onboarded'] == true;
   static bool get dark => data['dark'] == true;
   static double get fontSize => (data['fontSize'] ?? 28).toDouble();
-  static String get modelChoice => (data['model'] ?? 'tiny') as String;
   static List<dynamic> get sessions =>
       (data['sessions'] ??= []) as List<dynamic>;
   static List<dynamic> get review => (data['review'] ??= []) as List<dynamic>;
@@ -251,232 +248,6 @@ class Store {
 String todayKey() {
   final d = DateTime.now();
   return '${d.year}-${d.month}-${d.day}';
-}
-
-// ---------- Voice model ----------
-const kModelBase =
-    'https://huggingface.co/Synthesium/quran-whisper-sherpa-onnx/resolve/main/';
-const kTinyFiles = {
-  'tiny-ar-quran-encoder.int8.onnx': 12926479,
-  'tiny-ar-quran-decoder.int8.onnx': 89846458,
-  'tiny-ar-quran-tokens.txt': 816730,
-};
-const kBaseFiles = {
-  'base-ar-quran-encoder.int8.onnx': 29104815,
-  'base-ar-quran-decoder.int8.onnx': 130659024,
-  'base-ar-quran-tokens.txt': 816730,
-};
-const kTinyTotal = 103589667;
-const kBaseTotal = 160580569;
-
-Map<String, int> modelFiles(String choice) =>
-    choice == 'base' ? kBaseFiles : kTinyFiles;
-int modelTotal(String choice) => choice == 'base' ? kBaseTotal : kTinyTotal;
-
-Future<Directory> modelDir() async {
-  final support = await getApplicationSupportDirectory();
-  final dir = Directory('${support.path}/rattel-model');
-  await dir.create(recursive: true);
-  return dir;
-}
-
-Future<bool> modelReady([String? choice]) async {
-  final dir = await modelDir();
-  for (final e in modelFiles(choice ?? Store.modelChoice).entries) {
-    final f = File('${dir.path}/${e.key}');
-    if (!await f.exists() || await f.length() != e.value) return false;
-  }
-  return true;
-}
-
-Future<void> downloadModel(String choice, void Function(double) onProgress) async {
-  final dir = await modelDir();
-  final files = modelFiles(choice);
-  final total = modelTotal(choice);
-  var done = 0;
-  for (final e in files.entries) {
-    final f = File('${dir.path}/${e.key}');
-    if (await f.exists() && await f.length() == e.value) {
-      done += e.value;
-      onProgress(done / total);
-      continue;
-    }
-    final client = HttpClient();
-    try {
-      final req = await client.getUrl(Uri.parse(kModelBase + e.key));
-      final resp = await req.close();
-      if (resp.statusCode != 200) {
-        throw Exception('فشل التنزيل: HTTP ${resp.statusCode}');
-      }
-      final sink = f.openWrite();
-      await for (final chunk in resp) {
-        sink.add(chunk);
-        done += chunk.length;
-        onProgress(done / total);
-      }
-      await sink.close();
-    } finally {
-      client.close();
-    }
-    if (await f.length() != e.value) {
-      throw Exception('حجم الملف غير سليم: ${e.key}');
-    }
-  }
-}
-
-// ---------- Recognition engine (warm isolate, reused) ----------
-// The recognizer (90MB+ decoder) is created ONCE in a long-lived isolate
-// and warmed up before recording starts, so a decode no longer pays the
-// model-load cost every time. Requests are serialized; only plain
-// strings/numbers cross the isolate boundary.
-void _engineEntry((SendPort, String, String) args) {
-  final (mainPort, dirPath, prefix) = args;
-  final inbox = ReceivePort();
-  mainPort.send(inbox.sendPort);
-  sherpa.OfflineRecognizer? recognizer;
-  try {
-    sherpa.initBindings();
-    recognizer = sherpa.OfflineRecognizer(
-      sherpa.OfflineRecognizerConfig(
-        model: sherpa.OfflineModelConfig(
-          whisper: sherpa.OfflineWhisperModelConfig(
-            encoder: '$dirPath/$prefix-ar-quran-encoder.int8.onnx',
-            decoder: '$dirPath/$prefix-ar-quran-decoder.int8.onnx',
-            language: 'ar',
-            task: 'transcribe',
-            // Host-tested on the tiny model: exact same transcript,
-            // measurably faster than the -1 (pad to 30s) default.
-            tailPaddings: 100,
-          ),
-          tokens: '$dirPath/$prefix-ar-quran-tokens.txt',
-          modelType: 'whisper',
-          numThreads: 4,
-        ),
-        decodingMethod: 'greedy_search',
-      ),
-    );
-    mainPort.send('READY');
-  } catch (e) {
-    mainPort.send('ERR|$e');
-    return;
-  }
-  inbox.listen((msg) {
-    final list = msg as List;
-    final id = list[0] as int;
-    final wavPath = list[1] as String;
-    try {
-      final wave = sherpa.readWave(wavPath);
-      // Trim leading/trailing silence (generous padding) so the decoder
-      // works on speech only. Never trims into speech: threshold is low
-      // and we keep 0.35s on both sides.
-      var samples = wave.samples;
-      const sr = 16000;
-      var first = 0;
-      while (first < samples.length && samples[first].abs() < 0.015) {
-        first++;
-      }
-      var last = samples.length - 1;
-      while (last > first && samples[last].abs() < 0.015) {
-        last--;
-      }
-      if (first < samples.length) {
-        final a = math.max(0, first - (sr * 0.35).round());
-        final b = math.min(samples.length, last + 1 + (sr * 0.35).round());
-        if (b - a > sr ~/ 4) samples = samples.sublist(a, b);
-      }
-      final stream = recognizer!.createStream();
-      stream.acceptWaveform(samples: samples, sampleRate: wave.sampleRate);
-      final t0 = DateTime.now();
-      recognizer.decode(stream);
-      final text = recognizer.getResult(stream).text;
-      final ms = DateTime.now().difference(t0).inMilliseconds;
-      stream.free();
-      mainPort.send([id, ms, text]);
-    } catch (e) {
-      mainPort.send([id, -1, '$e']);
-    }
-  });
-}
-
-class Engine {
-  static Isolate? _isolate;
-  static SendPort? _toEngine;
-  static ReceivePort? _fromEngine;
-  static String? _loadedChoice;
-  static Future<void>? _starting;
-  static int _nextId = 0;
-  static final Map<int, Completer<(int, String)>> _pending = {};
-  static Future<void> _queue = Future.value();
-
-  static bool get warm => _toEngine != null && _loadedChoice == Store.modelChoice;
-
-  static Future<void> warmUp() {
-    if (warm) return Future.value();
-    return _starting ??= _start().whenComplete(() => _starting = null);
-  }
-
-  static Future<void> _start() async {
-    await shutdown();
-    final choice = Store.modelChoice;
-    if (!await modelReady(choice)) return;
-    final dir = await modelDir();
-    final port = ReceivePort();
-    _fromEngine = port;
-    final ready = Completer<void>();
-    port.listen((msg) {
-      if (msg is SendPort) {
-        _toEngine = msg;
-      } else if (msg == 'READY') {
-        _loadedChoice = choice;
-        if (!ready.isCompleted) ready.complete();
-      } else if (msg is String && msg.startsWith('ERR|')) {
-        if (!ready.isCompleted) {
-          ready.completeError(Exception(msg.substring(4)));
-        }
-      } else if (msg is List) {
-        final c = _pending.remove(msg[0] as int);
-        if (c == null) return;
-        final ms = msg[1] as int;
-        if (ms < 0) {
-          c.completeError(Exception(msg[2] as String));
-        } else {
-          c.complete((ms, msg[2] as String));
-        }
-      }
-    });
-    _isolate = await Isolate.spawn(
-        _engineEntry, (port.sendPort, dir.path, choice));
-    await ready.future.timeout(const Duration(seconds: 60));
-  }
-
-  static Future<void> shutdown() async {
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
-    _toEngine = null;
-    _loadedChoice = null;
-    _fromEngine?.close();
-    _fromEngine = null;
-    for (final c in _pending.values) {
-      if (!c.isCompleted) c.completeError(Exception('engine stopped'));
-    }
-    _pending.clear();
-  }
-
-  /// Serialized decode; partial and final requests never overlap.
-  static Future<(int, String)> recognize(String wavPath) {
-    final run = _queue.then((_) async {
-      await warmUp();
-      final to = _toEngine;
-      if (to == null) throw Exception('نموذج الصوت مش جاهز');
-      final id = _nextId++;
-      final c = Completer<(int, String)>();
-      _pending[id] = c;
-      to.send([id, wavPath]);
-      return c.future.timeout(const Duration(seconds: 120));
-    });
-    _queue = run.then((_) {}, onError: (_) {});
-    return run;
-  }
 }
 
 // ---------- Fair scoring: صح / غير مؤكد / خطأ واضح ----------
@@ -652,11 +423,12 @@ AlignResult alignWords(List<String> expected, List<String> heardRaw) {
 class MicChannel {
   static const channel = MethodChannel('rattel/mic');
   static void Function(double level)? onLevel;
-  static VoidCallback? onAutoStopped;
   static VoidCallback? onAudioCompleted;
   static void Function(String text)? onLivePartial;
   static void Function(String text)? onLiveFinal;
   static void Function(int code)? onLiveError;
+  static VoidCallback? onLiveReady;
+  static VoidCallback? onLiveSpeech;
   static bool _installed = false;
 
   static void install() {
@@ -666,8 +438,6 @@ class MicChannel {
       switch (call.method) {
         case 'level':
           onLevel?.call((call.arguments as num).toDouble());
-        case 'autoStopped':
-          onAutoStopped?.call();
         case 'audioCompleted':
           onAudioCompleted?.call();
         case 'livePartial':
@@ -676,6 +446,10 @@ class MicChannel {
           onLiveFinal?.call(call.arguments as String);
         case 'liveError':
           onLiveError?.call((call.arguments as num).toInt());
+        case 'liveReady':
+          onLiveReady?.call();
+        case 'liveSpeech':
+          onLiveSpeech?.call();
       }
     });
   }
